@@ -1,0 +1,76 @@
+name: Import BaBaPro Tools project
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/import-project.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out target repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Download and extract the uploaded project archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/babapro-source
+          curl --fail --location --retry 3 \
+            "https://raw.githubusercontent.com/hqaslmzade3-ops/Babaprotools/main/BaBaPro-Tools.zip" \
+            -o /tmp/BaBaPro-Tools.zip
+          unzip -tq /tmp/BaBaPro-Tools.zip
+          unzip -q /tmp/BaBaPro-Tools.zip -d /tmp/babapro-source
+
+          PROJECT_DIR="$(find /tmp/babapro-source -type f -name package.json -print -quit | xargs dirname)"
+          test -n "$PROJECT_DIR"
+          test -f "$PROJECT_DIR/index.html"
+          test -f "$PROJECT_DIR/src/main.tsx"
+
+          # Overlay the Cloudflare Worker files already present in the source repository.
+          curl --fail --location --retry 3 \
+            "https://raw.githubusercontent.com/hqaslmzade3-ops/Babaprotools/main/worker.js" \
+            -o "$PROJECT_DIR/worker.js"
+          curl --fail --location --retry 3 \
+            "https://raw.githubusercontent.com/hqaslmzade3-ops/Babaprotools/main/wrangler.toml" \
+            -o "$PROJECT_DIR/wrangler.toml"
+          curl --fail --location --retry 3 \
+            "https://raw.githubusercontent.com/hqaslmzade3-ops/Babaprotools/main/CLOUDFLARE-DEPLOY-TR.md" \
+            -o "$PROJECT_DIR/CLOUDFLARE-DEPLOY-TR.md"
+
+          # Add the Cloudflare deploy script without changing dependency versions.
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('$PROJECT_DIR/package.json','utf8'));p.scripts=p.scripts||{};p.scripts['deploy:cloudflare']='npm run build && npx wrangler@latest deploy';fs.writeFileSync('$PROJECT_DIR/package.json',JSON.stringify(p,null,2)+'\\n');"
+
+          rsync -a "$PROJECT_DIR/" "$GITHUB_WORKSPACE/"
+
+      - name: Verify project structure
+        run: |
+          test -f package.json
+          test -f package-lock.json
+          test -f index.html
+          test -f src/main.tsx
+          test -f worker.js
+          test -f wrangler.toml
+          echo "BaBaPro Tools project files are in the repository root."
+
+      - name: Commit extracted project
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No project changes to commit."
+            exit 0
+          fi
+          git commit -m "Import BaBaPro Tools project with preserved folders"
+          git push origin HEAD:main
